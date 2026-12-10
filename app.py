@@ -43,7 +43,7 @@ def build_application(root: tk.Tk) -> VoxControlWindow:
     controller = BrowserController(launcher=launcher, actions=BrowserActions())
     executor = ActionExecutor(controller=controller, mapper=CommandMapper())
 
-    ollama_client = OllamaClient(model="llama3.2:3b", timeout_seconds=60.0)
+    ollama_client = OllamaClient(model="llama3.2:3b", timeout_seconds=90.0)
     interpreter = IntentInterpreter(client=ollama_client)
     text_pipeline = TextCommandPipeline(interpreter=interpreter, executor=executor)
 

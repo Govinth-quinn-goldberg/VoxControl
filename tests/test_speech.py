@@ -9,7 +9,8 @@ import pytest
 
 from ai.intent_interpreter import IntentInterpreter
 from ai.ollama_client import OllamaClient
-from browsers.browser_actions import BrowserActions, ForegroundWindowInfo
+from browsers.browser_actions import BrowserActions
+from browsers.windows_automation import WindowInfo
 from browsers.browser_controller import BrowserController
 from browsers.browser_detector import BrowserDetector
 from browsers.browser_launcher import BrowserLauncher
@@ -147,14 +148,32 @@ def _make_voice_pipeline(tmp_path: Path, ollama_payload: str, stream_cb_audio: n
         which_fn=lambda _: None,
         environ={},
     )
-    launcher = BrowserLauncher(detector=detector, profile_root=tmp_path / "profiles")
+    win = WindowInfo(hwnd=1, pid=1234, executable_name="msedge.exe", title="Edge")
+    launcher = BrowserLauncher(
+        detector=detector,
+        profile_root=tmp_path / "profiles",
+        popen_fn=lambda cmd: SimpleNamespace(pid=1234, poll=lambda: None),
+        find_windows_fn=lambda exe, preferred_pid=None: [],
+        wait_window_fn=lambda exe, **kw: win,
+        activate_window_fn=lambda hwnd, exe: win,
+    )
+    mock_page = SimpleNamespace(calls=[])
     input_backend = _MockInputBackend()
     actions = BrowserActions(
-        foreground_inspector=lambda: ForegroundWindowInfo(hwnd=1, process_name="msedge.exe", title="Edge"),
-        input_backend=input_backend,
+        find_windows_fn=lambda exe, preferred_pid=None: [win],
+        activate_window_fn=lambda hwnd, exe: win,
+        verify_foreground_fn=lambda exe: win,
+        enter_url_fn=lambda url, exe: mock_page.calls.append(("goto", url)) or win,
+        send_hotkey_fn=lambda exe, *keys: input_backend.events.append(("hotkey", keys)) or win,
+        press_key_fn=lambda exe, key: input_backend.events.append(("press", key)) or win,
+        type_text_fn=lambda exe, text: input_backend.events.append(("type", text)) or win,
+        scroll_fn=lambda exe, clicks: input_backend.events.append(("scroll", clicks)) or win,
     )
     controller = BrowserController(launcher=launcher, actions=actions)
     controller.set_active_browser("edge")
+    launch_res = launcher.launch("edge")
+    controller.sessions["edge"] = launch_res
+    actions.attach_session(launch_res)
 
     ollama_called = {"count": 0}
 
@@ -192,7 +211,7 @@ def _make_voice_pipeline(tmp_path: Path, ollama_payload: str, stream_cb_audio: n
         if stream_cb_audio is not None:
             stream_holder["stream"].callback(stream_cb_audio, len(stream_cb_audio), None, None)
 
-    return processor, simulate_speak, input_backend, ollama_called
+    return processor, simulate_speak, mock_page, ollama_called
 
 
 def test_speech_processor_end_to_end_and_error_paths(tmp_path: Path) -> None:
@@ -200,13 +219,13 @@ def test_speech_processor_end_to_end_and_error_paths(tmp_path: Path) -> None:
     payload = '{"status": "action", "action": "search_web", "arguments": {"query": "Python tutorials", "engine": "google", "browser": "active"}}'
 
     # 1. Success path
-    proc, speak, input_backend, ollama_called = _make_voice_pipeline(tmp_path, payload, spoken)
+    proc, speak, mock_page, ollama_called = _make_voice_pipeline(tmp_path, payload, spoken)
     speak()
     res = proc.stop_and_process()
     assert res.status == "success"
     assert res.transcript == "Search Google for Python tutorials."
     assert ollama_called["count"] == 1
-    assert ("write", "https://www.google.com/search?q=Python+tutorials") in input_backend.events
+    assert ("goto", "https://www.google.com/search?q=Python+tutorials") in mock_page.calls
 
     # 2. Empty / silent audio
     proc_empty, speak_empty, _, ollama_empty = _make_voice_pipeline(
@@ -232,10 +251,10 @@ def test_speech_processor_end_to_end_and_error_paths(tmp_path: Path) -> None:
     assert ollama_stt["count"] == 0
 
     # 5. Cancellation
-    proc_cancel, speak_cancel, input_cancel, ollama_cancel = _make_voice_pipeline(tmp_path, payload, spoken)
+    proc_cancel, speak_cancel, mock_cancel, ollama_cancel = _make_voice_pipeline(tmp_path, payload, spoken)
     speak_cancel()
     proc_cancel.cancel()
     r_cancel = proc_cancel.stop_and_process()
     assert r_cancel.status == "cancelled"
     assert ollama_cancel["count"] == 0
-    assert input_cancel.events == []
+    assert mock_cancel.calls == []

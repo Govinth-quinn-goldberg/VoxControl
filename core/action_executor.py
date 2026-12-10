@@ -4,12 +4,13 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import threading
-from typing import Any
+import time
+from typing import Any, Callable
 
-from ai.response_validator import ActionPlan
+from ai.response_validator import ActionPlan, MultiStepPlan
 from browsers.browser_actions import BrowserActionCancelledError, BrowserActionError
 from browsers.browser_controller import BrowserController
-from browsers.browser_launcher import BrowserLauncherError, SessionMode
+from browsers.browser_launcher import BrowserLauncherError
 from core.command_mapper import CommandMapper, CommandMappingError
 
 
@@ -26,7 +27,29 @@ class ExecutionResult:
     action: str | None
     message: str
     browser: str | None = None
-    session_mode: str | None = None
+    profile_name: str | None = None
+    error_type: str | None = None
+
+
+@dataclass(frozen=True)
+class StepExecutionResult:
+    """Result for a single step inside a MultiStepPlan."""
+
+    step_index: int
+    total_steps: int
+    action: str
+    arguments: dict[str, Any]
+    result: ExecutionResult
+
+
+@dataclass(frozen=True)
+class MultiStepExecutionResult:
+    """Aggregated result of executing a MultiStepPlan sequentially."""
+
+    success: bool
+    status: str  # "success" | "partial_failure" | "error" | "cancelled"
+    message: str
+    step_results: tuple[StepExecutionResult, ...]
     error_type: str | None = None
 
 
@@ -58,7 +81,6 @@ class ActionExecutor:
     def execute(
         self,
         plan: ActionPlan | Any,
-        session_mode: SessionMode | None = None,
     ) -> ExecutionResult:
         """Map and execute a validated ActionPlan, returning a structured ExecutionResult."""
         if self._stop_event.is_set():
@@ -74,7 +96,6 @@ class ActionExecutor:
             mapped = self.mapper.map_action(plan)
             result = self.controller.execute_command(
                 mapped,
-                session_mode=session_mode,
                 cancel_check=self._stop_event.is_set,
             )
             if self._stop_event.is_set():
@@ -91,7 +112,7 @@ class ActionExecutor:
                 action=result.action,
                 message=result.message,
                 browser=result.browser,
-                session_mode=result.session_mode,
+                profile_name=result.profile_name,
             )
         except BrowserActionCancelledError as exc:
             return ExecutionResult(
@@ -117,3 +138,85 @@ class ActionExecutor:
                 message=f"Unexpected execution error: {exc}",
                 error_type=type(exc).__name__,
             )
+
+    def execute_plan(
+        self,
+        plan: MultiStepPlan,
+        progress_callback: Callable[[int, int, ActionPlan, ExecutionResult | None], None] | None = None,
+        plan_timeout_seconds: float = 60.0,
+    ) -> MultiStepExecutionResult:
+        """Execute a validated MultiStepPlan sequentially, stopping on failure or cancellation."""
+        if not isinstance(plan, MultiStepPlan):
+            return MultiStepExecutionResult(
+                success=False,
+                status="error",
+                message="execute_plan requires a validated MultiStepPlan.",
+                step_results=(),
+                error_type="CommandMappingError",
+            )
+
+        total = len(plan.steps)
+        results: list[StepExecutionResult] = []
+        deadline = time.monotonic() + plan_timeout_seconds
+
+        for idx, step in enumerate(plan.steps, start=1):
+            if self._stop_event.is_set():
+                return MultiStepExecutionResult(
+                    success=False,
+                    status="cancelled",
+                    message=f"Stopped before step {idx}/{total} ({step.action}).",
+                    step_results=tuple(results),
+                    error_type="ActionCancelledError",
+                )
+
+            if time.monotonic() > deadline:
+                return MultiStepExecutionResult(
+                    success=False,
+                    status="partial_failure" if results else "error",
+                    message=f"Multi-step plan timed out before step {idx}/{total} ({step.action}).",
+                    step_results=tuple(results),
+                    error_type="TimeoutError",
+                )
+
+            if progress_callback:
+                progress_callback(idx, total, step, None)
+
+            step_res = self.execute(step)
+            results.append(
+                StepExecutionResult(
+                    step_index=idx,
+                    total_steps=total,
+                    action=step.action,
+                    arguments=step.arguments,
+                    result=step_res,
+                )
+            )
+            if progress_callback:
+                progress_callback(idx, total, step, step_res)
+
+            if step_res.status == "cancelled" or self._stop_event.is_set():
+                return MultiStepExecutionResult(
+                    success=False,
+                    status="cancelled",
+                    message=f"Stopped during step {idx}/{total} ({step.action}).",
+                    step_results=tuple(results),
+                    error_type="ActionCancelledError",
+                )
+
+            if not step_res.success:
+                completed_ok = sum(1 for r in results if r.result.success)
+                status = "partial_failure" if completed_ok > 0 else "error"
+                return MultiStepExecutionResult(
+                    success=False,
+                    status=status,
+                    message=f"Step {idx}/{total} ({step.action}) failed: {step_res.message}",
+                    step_results=tuple(results),
+                    error_type=step_res.error_type,
+                )
+
+        return MultiStepExecutionResult(
+            success=True,
+            status="success",
+            message=f"Completed all {total} step(s).",
+            step_results=tuple(results),
+        )

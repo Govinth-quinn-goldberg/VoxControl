@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import sys
 import time
+from typing import Callable
 
 from ai.intent_interpreter import BrowserContext, IntentInterpreter
 from ai.ollama_client import OllamaError
@@ -12,25 +13,29 @@ from ai.response_validator import (
     ActionPlan,
     ClarificationRequest,
     InterpretationResult,
+    MultiStepPlan,
     ResponseValidationError,
     UnsupportedRequest,
 )
 from browsers.browser_controller import BrowserController
-from browsers.browser_launcher import SessionMode
-from core.action_executor import ActionExecutor, ExecutionResult
+from core.action_executor import (
+    ActionExecutor,
+    ExecutionResult,
+    MultiStepExecutionResult,
+)
 
 
 @dataclass(frozen=True)
 class PipelineResult:
     """Structured result for a single text command through the full pipeline."""
 
-    status: str  # "success" | "clarify" | "unsupported" | "cancelled" | "error"
+    status: str  # "success" | "partial_failure" | "clarify" | "unsupported" | "cancelled" | "error"
     user_text: str
     message: str
     inference_seconds: float
     total_seconds: float
     interpretation: InterpretationResult | None = None
-    execution: ExecutionResult | None = None
+    execution: ExecutionResult | MultiStepExecutionResult | None = None
     error_type: str | None = None
 
 
@@ -50,18 +55,18 @@ class TextCommandPipeline:
         controller: BrowserController = self.executor.controller
         active = controller.active_browser
         installed = controller.launcher.detector.get_installed_browsers()
-        session = controller.sessions.get(active) if active else None
-        supports_dom = bool(session and session.supports_dom)
+        profile_name = controller.active_profile.display_name if controller.active_profile else None
         return BrowserContext(
             selected_browser=active,
+            selected_profile=profile_name,
             available_browsers=installed,
-            active_session_supports_dom=supports_dom,
+            active_session_supports_dom=True,
         )
 
     def handle_text(
         self,
         user_text: str,
-        session_mode: SessionMode | None = None,
+        progress_callback: Callable[[int, int, ActionPlan, ExecutionResult | None], None] | None = None,
     ) -> PipelineResult:
         """Interpret natural-language text via Ollama and execute safely."""
         total_start = time.perf_counter()
@@ -92,6 +97,16 @@ class TextCommandPipeline:
             )
         inf_elapsed = time.perf_counter() - inf_start
 
+        if self.executor.is_stopped:
+            return PipelineResult(
+                status="cancelled",
+                user_text=user_text,
+                message="Execution stopped by user.",
+                inference_seconds=inf_elapsed,
+                total_seconds=time.perf_counter() - total_start,
+                error_type="ActionCancelledError",
+            )
+
         if isinstance(interpretation, ClarificationRequest):
             return PipelineResult(
                 status="clarify",
@@ -112,8 +127,24 @@ class TextCommandPipeline:
                 interpretation=interpretation,
             )
 
+        if isinstance(interpretation, MultiStepPlan):
+            multi_res = self.executor.execute_plan(
+                interpretation,
+                progress_callback=progress_callback,
+            )
+            return PipelineResult(
+                status=multi_res.status,
+                user_text=user_text,
+                message=multi_res.message,
+                inference_seconds=inf_elapsed,
+                total_seconds=time.perf_counter() - total_start,
+                interpretation=interpretation,
+                execution=multi_res,
+                error_type=multi_res.error_type,
+            )
+
         assert isinstance(interpretation, ActionPlan)
-        exec_result = self.executor.execute(interpretation, session_mode=session_mode)
+        exec_result = self.executor.execute(interpretation)
         return PipelineResult(
             status=exec_result.status,
             user_text=user_text,

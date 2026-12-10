@@ -5,16 +5,22 @@ import pytest
 from ai.response_validator import (
     ActionPlan,
     ClarificationRequest,
+    MultiStepPlan,
     ResponseValidationError,
     UnsupportedRequest,
     validate_response,
 )
-from core.action_registry import get_allowed_action_names
+from core.action_registry import MAX_PLAN_STEPS, get_allowed_action_names
 
 
 def test_allowed_action_count_and_out_of_scope_excluded() -> None:
     allowed = set(get_allowed_action_names())
-    assert len(allowed) == 13
+    assert len(allowed) == 18
+    assert "activate_browser" in allowed
+    assert "find_and_focus_input" in allowed
+    assert "press_key" in allowed
+    assert "click_element" in allowed
+    assert "search_on_page" in allowed
     assert "purchase_item" not in allowed
     assert "submit_form" not in allowed
     assert "send_message" not in allowed
@@ -24,7 +30,12 @@ def test_allowed_action_count_and_out_of_scope_excluded() -> None:
     "payload, expected_action",
     [
         ({"status": "action", "action": "launch_browser", "arguments": {"browser": "chrome"}}, "launch_browser"),
+        ({"status": "action", "action": "activate_browser", "arguments": {"browser": "brave"}}, "activate_browser"),
         ({"status": "action", "action": "search_web", "arguments": {"query": "React internships", "engine": "google", "browser": "active"}}, "search_web"),
+        ({"status": "action", "action": "search_on_page", "arguments": {"query": "software engineering internships"}}, "search_on_page"),
+        ({"status": "action", "action": "find_and_focus_input", "arguments": {"purpose": "search"}}, "find_and_focus_input"),
+        ({"status": "action", "action": "press_key", "arguments": {"key": "enter"}}, "press_key"),
+        ({"status": "action", "action": "click_element", "arguments": {"text": "First result", "element_type": "link"}}, "click_element"),
         ({"status": "action", "action": "navigate_to", "arguments": {"url": "github.com"}}, "navigate_to"),
         ({"status": "action", "action": "open_search_result", "arguments": {"index": 1}}, "open_search_result"),
         ({"status": "action", "action": "switch_tab", "arguments": {"direction": "next"}}, "switch_tab"),
@@ -32,8 +43,8 @@ def test_allowed_action_count_and_out_of_scope_excluded() -> None:
         ({"status": "action", "action": "new_tab", "arguments": {"browser": "edge"}}, "new_tab"),
         ({"status": "action", "action": "scroll_page", "arguments": {"direction": "down", "amount": "large"}}, "scroll_page"),
         ({"status": "action", "action": "type_text", "arguments": {"text": "hello world"}}, "type_text"),
-        ({"status": "action", "action": "navigate_back", "arguments": {}}, "navigate_back"),
-        ({"status": "action", "action": "navigate_forward", "arguments": {}}, "navigate_forward"),
+        ({"status": "action", "action": "go_back", "arguments": {}}, "go_back"),
+        ({"status": "action", "action": "go_forward", "arguments": {}}, "go_forward"),
         ({"status": "action", "action": "refresh_page", "arguments": {}}, "refresh_page"),
         ({"status": "action", "action": "bookmark_page", "arguments": {}}, "bookmark_page"),
     ],
@@ -113,6 +124,66 @@ def test_clarify_and_unsupported_envelopes() -> None:
     assert isinstance(clarify, ClarificationRequest)
     assert "browser" in clarify.question.lower()
 
+    # Over-300-char clarification question is safely clamped instead of crashing
+    long_q = "Could you clarify " + ("which browser tab " * 30)
+    clamped = validate_response({"status": "clarify", "question": long_q})
+    assert isinstance(clamped, ClarificationRequest)
+    assert len(clamped.question) <= 300
+    assert clamped.question.endswith("...")
+
+    # Empty clarification question returns safe fallback
+    empty_q = validate_response({"status": "clarify", "question": "   "})
+    assert isinstance(empty_q, ClarificationRequest)
+    assert len(empty_q.question) > 10
+
     unsupported = validate_response('{"status": "unsupported", "reason": "Purchases are out of scope."}')
     assert isinstance(unsupported, UnsupportedRequest)
     assert "out of scope" in unsupported.reason.lower()
+
+
+def test_multi_step_plan_validation_and_limits() -> None:
+    valid_plan = validate_response(
+        {
+            "status": "plan",
+            "steps": [
+                {"action": "launch_browser", "arguments": {"browser": "brave"}},
+                {"action": "navigate_to", "arguments": {"url": "linkedin.com", "browser": "brave"}},
+                {"action": "search_on_page", "arguments": {"query": "internships", "browser": "brave"}},
+            ],
+        }
+    )
+    assert isinstance(valid_plan, MultiStepPlan)
+    assert len(valid_plan.steps) == 3
+    assert valid_plan.steps[1].arguments["url"] == "https://linkedin.com"
+
+    # Empty steps rejected
+    with pytest.raises(ResponseValidationError):
+        validate_response({"status": "plan", "steps": []})
+
+    # Exceeding MAX_PLAN_STEPS rejected
+    too_many = [{"action": "refresh_page", "arguments": {}} for _ in range(MAX_PLAN_STEPS + 1)]
+    with pytest.raises(ResponseValidationError):
+        validate_response({"status": "plan", "steps": too_many})
+
+    # Unknown action inside step rejected
+    with pytest.raises(ResponseValidationError):
+        validate_response(
+            {
+                "status": "plan",
+                "steps": [
+                    {"action": "launch_browser", "arguments": {"browser": "chrome"}},
+                    {"action": "purchase_item", "arguments": {}},
+                ],
+            }
+        )
+
+    # Invalid step arguments rejected
+    with pytest.raises(ResponseValidationError):
+        validate_response(
+            {
+                "status": "plan",
+                "steps": [
+                    {"action": "navigate_to", "arguments": {"url": "javascript:alert(1)"}},
+                ],
+            }
+        )

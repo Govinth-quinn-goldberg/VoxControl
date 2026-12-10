@@ -30,7 +30,7 @@ class OllamaClient:
         self,
         base_url: str = "http://127.0.0.1:11434",
         model: str = "llama3.2:3b",
-        timeout_seconds: float = 30.0,
+        timeout_seconds: float = 90.0,
         http_client: httpx.Client | None = None,
     ) -> None:
         self.base_url = base_url.rstrip("/")

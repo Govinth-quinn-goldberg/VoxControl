@@ -13,6 +13,7 @@ from ai.ollama_client import (
 from ai.response_validator import (
     ActionPlan,
     ClarificationRequest,
+    MultiStepPlan,
     ResponseValidationError,
     UnsupportedRequest,
 )
@@ -65,13 +66,33 @@ def test_ollama_missing_model_returns_model_error() -> None:
         interpreter.interpret("open chrome")
 
 
-def test_malformed_model_json_raises_validation_error() -> None:
-    def handler(request: httpx.Request) -> httpx.Response:
+def test_malformed_model_json_retries_once_and_raises_if_still_invalid() -> None:
+    calls = {"count": 0}
+
+    def handler_always_bad(request: httpx.Request) -> httpx.Response:
+        calls["count"] += 1
         return httpx.Response(200, json={"message": {"content": "{bad json"}})
 
-    interpreter = IntentInterpreter(client=_mock_client(handler))
+    interpreter = IntentInterpreter(client=_mock_client(handler_always_bad))
     with pytest.raises(ResponseValidationError):
         interpreter.interpret("open chrome")
+    assert calls["count"] == 2
+
+    # First malformed, second valid -> succeeds
+    seq = {"count": 0}
+
+    def handler_retry_ok(request: httpx.Request) -> httpx.Response:
+        seq["count"] += 1
+        if seq["count"] == 1:
+            return httpx.Response(200, json={"message": {"content": "{bad json"}})
+        return httpx.Response(
+            200,
+            json={"message": {"content": '{"status": "action", "action": "refresh_page", "arguments": {}}'}},
+        )
+
+    res = IntentInterpreter(client=_mock_client(handler_retry_ok)).interpret("refresh page")
+    assert isinstance(res, ActionPlan)
+    assert res.action == "refresh_page"
 
 
 def test_prompt_injected_unknown_action_from_model_is_rejected() -> None:
@@ -91,7 +112,7 @@ def test_prompt_injected_unknown_action_from_model_is_rejected() -> None:
 
 
 def _live_interpreter_or_skip() -> IntentInterpreter:
-    client = OllamaClient(model="llama3.2:3b", timeout_seconds=60.0)
+    client = OllamaClient(model="llama3.2:3b", timeout_seconds=90.0)
     try:
         _, models = client.check_health()
     except Exception as exc:
@@ -144,7 +165,60 @@ def test_live_navigation_and_browser_commands() -> None:
 
     r_back = interpreter.interpret("Take me back to the previous page.", ctx)
     assert isinstance(r_back, ActionPlan)
-    assert r_back.action == "navigate_back"
+    assert r_back.action == "go_back"
+
+
+@pytest.mark.parametrize(
+    "command, expected_browser",
+    [
+        ("Open Brave browser, click the search bar, type donemov and press Enter.", "brave"),
+        ("Open Chrome browser, click the search bar, type movie and press Enter.", "chrome"),
+        ("Open Edge browser, go to https://example.com, search for oranges and press Enter.", "edge"),
+        ("Open Firefox browser, go to https://example.com, search for Python and press Enter.", "firefox"),
+    ],
+)
+def test_live_multi_step_commands_for_all_four_browsers(command: str, expected_browser: str) -> None:
+    interpreter = _live_interpreter_or_skip()
+    ctx = BrowserContext(
+        selected_browser="brave",
+        selected_profile="default",
+        available_browsers=("brave", "chrome", "edge", "firefox"),
+    )
+    res = interpreter.interpret(command, ctx)
+    assert isinstance(res, MultiStepPlan)
+    assert len(res.steps) >= 2
+    assert res.steps[0].action == "launch_browser"
+    assert res.steps[0].arguments["browser"] == expected_browser
+
+
+@pytest.mark.parametrize(
+    "command, expected_browser, min_searches",
+    [
+        ("Open Brave.", "brave", 0),
+        ("Open Chrome and search for oranges.", "chrome", 1),
+        ("Open Edge and search for React internships.", "edge", 1),
+        ("Open Firefox and search for recent anime.", "firefox", 1),
+        ("Open Brave, search for F1 racing, then search for Formula 1 standings.", "brave", 2),
+    ],
+)
+def test_live_final_acceptance_commands(command: str, expected_browser: str, min_searches: int) -> None:
+    interpreter = _live_interpreter_or_skip()
+    ctx = BrowserContext(
+        selected_browser="brave",
+        selected_profile="default",
+        available_browsers=("brave", "chrome", "edge", "firefox"),
+    )
+    res = interpreter.interpret(command, ctx)
+    if min_searches == 0:
+        assert isinstance(res, ActionPlan)
+        assert res.action == "launch_browser"
+        assert res.arguments["browser"] == expected_browser
+    else:
+        assert isinstance(res, MultiStepPlan)
+        assert res.steps[0].action == "launch_browser"
+        assert res.steps[0].arguments["browser"] == expected_browser
+        search_steps = [s for s in res.steps if s.action == "search_web"]
+        assert len(search_steps) >= min_searches
 
 
 def test_live_ambiguous_requests_return_clarification() -> None:

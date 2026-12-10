@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Any, Callable
 
-from browsers.browser_launcher import SessionMode
 from core.command_pipeline import PipelineResult, TextCommandPipeline
 from voice.microphone import MicrophoneError, MicrophoneRecorder, is_empty_or_silent
 from voice.speech_engine import SpeechEngine, SpeechRecognitionError, TranscriptionResult
@@ -45,7 +45,10 @@ class SpeechProcessor:
         self.recorder.cancel()
         self.pipeline.executor.request_stop()
 
-    def stop_and_process(self, session_mode: SessionMode | None = None) -> SpeechProcessingResult:
+    def stop_and_process(
+        self,
+        progress_callback: Callable[..., Any] | None = None,
+    ) -> SpeechProcessingResult:
         """Stop recording, transcribe locally, and pass text to TextCommandPipeline."""
         if self.pipeline.executor.is_stopped:
             self.recorder.cancel()
@@ -102,7 +105,7 @@ class SpeechProcessor:
 
         pipeline_res = self.pipeline.handle_text(
             transcription.text,
-            session_mode=session_mode,
+            progress_callback=progress_callback,
         )
         return SpeechProcessingResult(
             status=pipeline_res.status,
