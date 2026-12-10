@@ -14,8 +14,8 @@ from core.action_registry import build_ollama_response_schema
 class BrowserContext:
     """Minimal non-sensitive browser state passed to Ollama for intent resolution."""
 
-    selected_browser: str = "chrome"
-    available_browsers: tuple[str, ...] = ("chrome", "edge", "firefox")
+    selected_browser: str | None = None
+    available_browsers: tuple[str, ...] = ("brave", "chrome", "edge", "firefox")
     active_session_supports_dom: bool = False
 
 

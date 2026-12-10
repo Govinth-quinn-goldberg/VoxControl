@@ -91,7 +91,7 @@ def test_prompt_injected_unknown_action_from_model_is_rejected() -> None:
 
 
 def _live_interpreter_or_skip() -> IntentInterpreter:
-    client = OllamaClient(model="llama3.2:3b", timeout_seconds=45.0)
+    client = OllamaClient(model="llama3.2:3b", timeout_seconds=60.0)
     try:
         _, models = client.check_health()
     except Exception as exc:

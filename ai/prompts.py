@@ -66,15 +66,16 @@ Output: {{"status": "unsupported", "reason": "Purchases are not supported in Ver
 
 def build_user_prompt(
     transcript: str,
-    selected_browser: str = "chrome",
-    available_browsers: tuple[str, ...] = ("chrome", "edge", "firefox"),
+    selected_browser: str | None = None,
+    available_browsers: tuple[str, ...] = ("brave", "chrome", "edge", "firefox"),
     active_session_supports_dom: bool = False,
 ) -> str:
     """Build the user message containing minimal non-sensitive browser context."""
     available = ", ".join(available_browsers) if available_browsers else "none"
+    selected = selected_browser if selected_browser else "none"
     return (
         f"Context:\n"
-        f"- selected_browser: {selected_browser}\n"
+        f"- selected_browser: {selected}\n"
         f"- available_browsers: {available}\n"
         f"- active_session_supports_dom: {str(active_session_supports_dom).lower()}\n\n"
         f"User speech:\n{transcript.strip()}"

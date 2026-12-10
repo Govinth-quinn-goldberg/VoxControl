@@ -5,6 +5,11 @@ env/
 .env
 .env.*
 !.env.example
+*.key
+*.pem
+secrets.*
+credentials.*
+config.local.*
 
 # Python caches & packaging artifacts
 __pycache__/
@@ -14,6 +19,10 @@ __pycache__/
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+coverage.xml
 
 # Audio recordings
 *.wav
@@ -25,9 +34,14 @@ __pycache__/
 recordings/
 audio/
 
-# AI / Speech model weights
+# AI / Speech model weights & caches
 models/
 model_weights/
+.huggingface/
+hf_cache/
+snapshots/
+ctranslate2_cache/
+.ollama/
 *.bin
 *.gguf
 *.safetensors

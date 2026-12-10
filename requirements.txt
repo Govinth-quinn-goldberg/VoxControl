@@ -1,6 +1,7 @@
-# VoxControl Stage 1 pinned dependencies (Python 3.13, Windows 64-bit)
-# Speech recognition (faster-whisper + ctranslate2) will be pinned in Stage 6
-# after verifying exact speech model-weight licenses and provenance.
+# VoxControl pinned dependencies (Python 3.13, Windows 64-bit)
+# Note: faster-whisper pulls in av==19.0.2 (PyAV), whose standard PyPI wheel
+# bundles GPL-compiled FFmpeg libraries and is RESTRICTED for commercial
+# redistribution (see THIRD_PARTY_LICENSES.md).
 
 httpx==0.28.1
 pydantic==2.14.1
@@ -9,4 +10,5 @@ pywin32==312
 playwright==1.65.3
 sounddevice==0.5.6
 numpy==2.1.1
+faster-whisper==1.2.1
 pytest==9.2.0
