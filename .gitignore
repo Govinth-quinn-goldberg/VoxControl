@@ -1,0 +1,59 @@
+# Virtual environments & environment variables
+.venv/
+venv/
+env/
+.env
+.env.*
+!.env.example
+
+# Python caches & packaging artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Audio recordings
+*.wav
+*.mp3
+*.flac
+*.ogg
+*.m4a
+*.pcm
+recordings/
+audio/
+
+# AI / Speech model weights
+models/
+model_weights/
+*.bin
+*.gguf
+*.safetensors
+*.onnx
+*.pt
+*.pth
+
+# Browser automation profiles & Playwright artifacts
+.voxcontrol_profiles/
+.playwright/
+playwright-report/
+test-results/
+
+# Logs
+*.log
+logs/
+
+# Generated binaries & installers
+dist/
+build/
+*.spec
+*.exe
+*.dll
+*.msi
+*.whl
+
+# OS & editor artifacts
+.DS_Store
+Thumbs.db

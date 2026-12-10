@@ -1,0 +1,234 @@
+"""Allowlist of approved browser actions, parameter schemas, and safety rules.
+
+Version 1 scope:
+- Browser control only.
+- Purchases, form submissions, and sending messages are explicitly OUT OF SCOPE.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Literal
+from urllib.parse import urlparse
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+BrowserTarget = Literal["active", "brave", "chrome", "edge", "firefox"]
+ConcreteBrowser = Literal["brave", "chrome", "edge", "firefox"]
+SearchEngine = Literal["google", "youtube", "bing", "duckduckgo"]
+TabDirection = Literal["next", "previous"]
+ScrollDirection = Literal["up", "down"]
+ScrollAmount = Literal["small", "medium", "large"]
+
+
+class StrictArgsModel(BaseModel):
+    """Base argument model that rejects any unexpected fields."""
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+
+def _reject_control_chars(value: str, field_name: str) -> str:
+    """Reject ASCII control characters (except space) in text inputs."""
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in value):
+        raise ValueError(f"{field_name} must not contain control characters.")
+    return value
+
+
+class LaunchBrowserArgs(StrictArgsModel):
+    """Arguments for launching a supported browser."""
+
+    browser: ConcreteBrowser
+
+
+class SearchWebArgs(StrictArgsModel):
+    """Arguments for searching the web on a supported search engine."""
+
+    query: str = Field(..., min_length=1, max_length=300)
+    engine: SearchEngine = "google"
+    browser: BrowserTarget = "active"
+
+    @field_validator("query")
+    @classmethod
+    def validate_query(cls, value: str) -> str:
+        return _reject_control_chars(value, "query")
+
+
+class NavigateToArgs(StrictArgsModel):
+    """Arguments for navigating to an HTTP or HTTPS URL."""
+
+    url: str = Field(..., min_length=1, max_length=2048)
+    browser: BrowserTarget = "active"
+
+    @field_validator("url")
+    @classmethod
+    def validate_http_url(cls, value: str) -> str:
+        value = _reject_control_chars(value, "url")
+        if " " in value:
+            raise ValueError("url must not contain spaces.")
+        candidate = value if "://" in value else f"https://{value}"
+        parsed = urlparse(candidate)
+        if parsed.scheme.lower() not in {"http", "https"}:
+            raise ValueError("Only http:// and https:// URLs are permitted.")
+        if not parsed.netloc or ("." not in parsed.netloc and "localhost" not in parsed.netloc):
+            raise ValueError("url must include a valid host.")
+        return candidate
+
+
+class OpenSearchResultArgs(StrictArgsModel):
+    """Arguments for opening a numbered search result (DOM action)."""
+
+    index: int = Field(..., ge=1, le=20)
+    browser: BrowserTarget = "active"
+
+
+class SwitchTabArgs(StrictArgsModel):
+    """Arguments for switching to the next or previous browser tab."""
+
+    direction: TabDirection
+    browser: BrowserTarget = "active"
+
+
+class BrowserOnlyArgs(StrictArgsModel):
+    """Arguments for actions that only target a browser window."""
+
+    browser: BrowserTarget = "active"
+
+
+class ScrollPageArgs(StrictArgsModel):
+    """Arguments for scrolling the current page."""
+
+    direction: ScrollDirection
+    amount: ScrollAmount = "medium"
+    browser: BrowserTarget = "active"
+
+
+class TypeTextArgs(StrictArgsModel):
+    """Arguments for typing text into the focused browser input."""
+
+    text: str = Field(..., min_length=1, max_length=500)
+    browser: BrowserTarget = "active"
+
+    @field_validator("text")
+    @classmethod
+    def validate_text(cls, value: str) -> str:
+        return _reject_control_chars(value, "text")
+
+
+@dataclass(frozen=True)
+class ActionSpec:
+    """Metadata and validation specification for an allowlisted browser action."""
+
+    name: str
+    description: str
+    args_model: type[StrictArgsModel]
+    requires_dom: bool = False
+    requires_field_safety_check: bool = False
+
+
+ACTION_SPECS: dict[str, ActionSpec] = {
+    "launch_browser": ActionSpec(
+        name="launch_browser",
+        description="Open a supported browser (brave, chrome, edge, or firefox).",
+        args_model=LaunchBrowserArgs,
+    ),
+    "search_web": ActionSpec(
+        name="search_web",
+        description="Search for a query using google, youtube, bing, or duckduckgo.",
+        args_model=SearchWebArgs,
+    ),
+    "navigate_to": ActionSpec(
+        name="navigate_to",
+        description="Open a specific http:// or https:// website URL.",
+        args_model=NavigateToArgs,
+    ),
+    "open_search_result": ActionSpec(
+        name="open_search_result",
+        description="Open a 1-based search result link on the current results page (Playwright DOM session required).",
+        args_model=OpenSearchResultArgs,
+        requires_dom=True,
+    ),
+    "switch_tab": ActionSpec(
+        name="switch_tab",
+        description="Switch to the next or previous tab in the browser.",
+        args_model=SwitchTabArgs,
+    ),
+    "close_tab": ActionSpec(
+        name="close_tab",
+        description="Close the currently active browser tab.",
+        args_model=BrowserOnlyArgs,
+    ),
+    "new_tab": ActionSpec(
+        name="new_tab",
+        description="Open a new blank tab in the browser.",
+        args_model=BrowserOnlyArgs,
+    ),
+    "scroll_page": ActionSpec(
+        name="scroll_page",
+        description="Scroll the current webpage up or down.",
+        args_model=ScrollPageArgs,
+    ),
+    "type_text": ActionSpec(
+        name="type_text",
+        description="Type text into the currently focused browser field (non-sensitive fields only).",
+        args_model=TypeTextArgs,
+        requires_field_safety_check=True,
+    ),
+    "navigate_back": ActionSpec(
+        name="navigate_back",
+        description="Go back to the previous page in browser history.",
+        args_model=BrowserOnlyArgs,
+    ),
+    "navigate_forward": ActionSpec(
+        name="navigate_forward",
+        description="Go forward to the next page in browser history.",
+        args_model=BrowserOnlyArgs,
+    ),
+    "refresh_page": ActionSpec(
+        name="refresh_page",
+        description="Reload the current webpage.",
+        args_model=BrowserOnlyArgs,
+    ),
+    "bookmark_page": ActionSpec(
+        name="bookmark_page",
+        description="Bookmark the current webpage.",
+        args_model=BrowserOnlyArgs,
+    ),
+}
+
+
+def get_allowed_action_names() -> tuple[str, ...]:
+    """Return the tuple of all allowlisted action names."""
+    return tuple(ACTION_SPECS.keys())
+
+
+def get_action_spec(action_name: str) -> ActionSpec | None:
+    """Return the ActionSpec for an action name, or None if not allowlisted."""
+    return ACTION_SPECS.get(action_name)
+
+
+def build_ollama_response_schema() -> dict:
+    """Build a strict JSON Schema for Ollama's structured `format` parameter."""
+    return {
+        "type": "object",
+        "additionalProperties": False,
+        "required": ["status"],
+        "properties": {
+            "status": {
+                "type": "string",
+                "enum": ["action", "clarify", "unsupported"],
+            },
+            "action": {
+                "type": "string",
+                "enum": list(ACTION_SPECS.keys()),
+            },
+            "arguments": {
+                "type": "object",
+            },
+            "question": {
+                "type": "string",
+            },
+            "reason": {
+                "type": "string",
+            },
+        },
+    }
