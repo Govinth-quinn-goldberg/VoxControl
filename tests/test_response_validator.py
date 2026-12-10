@@ -15,8 +15,12 @@ from core.action_registry import MAX_PLAN_STEPS, get_allowed_action_names
 
 def test_allowed_action_count_and_out_of_scope_excluded() -> None:
     allowed = set(get_allowed_action_names())
-    assert len(allowed) == 18
+    assert len(allowed) == 22
     assert "activate_browser" in allowed
+    assert "inspect_page" in allowed
+    assert "find_element" in allowed
+    assert "type_into_element" in allowed
+    assert "fill_input" in allowed
     assert "find_and_focus_input" in allowed
     assert "press_key" in allowed
     assert "click_element" in allowed
@@ -36,6 +40,10 @@ def test_allowed_action_count_and_out_of_scope_excluded() -> None:
         ({"status": "action", "action": "find_and_focus_input", "arguments": {"purpose": "search"}}, "find_and_focus_input"),
         ({"status": "action", "action": "press_key", "arguments": {"key": "enter"}}, "press_key"),
         ({"status": "action", "action": "click_element", "arguments": {"text": "First result", "element_type": "link"}}, "click_element"),
+        ({"status": "action", "action": "inspect_page", "arguments": {}}, "inspect_page"),
+        ({"status": "action", "action": "find_element", "arguments": {"target": "Login", "element_type": "button"}}, "find_element"),
+        ({"status": "action", "action": "type_into_element", "arguments": {"target": "search bar", "text": "Dune poster"}}, "type_into_element"),
+        ({"status": "action", "action": "fill_input", "arguments": {"target": "search bar", "text": "Dune poster", "submit": True}}, "fill_input"),
         ({"status": "action", "action": "navigate_to", "arguments": {"url": "github.com"}}, "navigate_to"),
         ({"status": "action", "action": "open_search_result", "arguments": {"index": 1}}, "open_search_result"),
         ({"status": "action", "action": "switch_tab", "arguments": {"direction": "next"}}, "switch_tab"),

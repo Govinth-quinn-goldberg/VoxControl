@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import re
 
 from ai.ollama_client import OllamaClient
 from ai.prompts import build_system_prompt, build_user_prompt
 from ai.response_validator import (
+    ActionPlan,
     ClarificationRequest,
     InterpretationResult,
+    MultiStepPlan,
     ResponseValidationError,
     validate_response,
 )
@@ -58,7 +61,7 @@ class IntentInterpreter:
             json_schema=self._response_schema,
         )
         try:
-            return validate_response(raw_content)
+            result = validate_response(raw_content)
         except ResponseValidationError as first_err:
             # One controlled retry asking Ollama to fix schema/argument formatting
             retry_prompt = (
@@ -71,4 +74,62 @@ class IntentInterpreter:
                 user_prompt=retry_prompt,
                 json_schema=self._response_schema,
             )
-            return validate_response(retry_content)
+            result = validate_response(retry_content)
+
+        missing_reason = self._detect_omitted_search_steps(cleaned, result)
+        if missing_reason:
+            retry_prompt = (
+                f"{user_prompt}\n\n"
+                f"Previous plan was incomplete ({missing_reason}). "
+                f"Include ALL requested steps (including type_text and press_key ENTER, "
+                f"or fill_input with submit=true) and do not stop at click_element."
+            )
+            retry_content = self.client.chat_json(
+                system_prompt=self._system_prompt,
+                user_prompt=retry_prompt,
+                json_schema=self._response_schema,
+            )
+            result = validate_response(retry_content)
+            still_missing = self._detect_omitted_search_steps(cleaned, result)
+            if still_missing:
+                return ClarificationRequest(
+                    question="I couldn't map the typing and Enter steps after clicking the input. Please repeat what to type."
+                )
+
+        return result
+
+    @staticmethod
+    def _detect_omitted_search_steps(transcript: str, result: InterpretationResult) -> str | None:
+        """Detect when the user asked to click a search bar AND type/search/press Enter,
+        but the model stopped at click_element/find_and_focus_input."""
+        if not isinstance(result, (ActionPlan, MultiStepPlan)):
+            return None
+        steps = [result] if isinstance(result, ActionPlan) else list(result.steps)
+        actions = [s.action for s in steps]
+        lower = transcript.lower()
+
+        has_click_focus = any(a in {"click_element", "find_and_focus_input"} for a in actions)
+        if not has_click_focus:
+            return None
+
+        wants_type_after_click = bool(
+            re.search(r"\b(type|enter|search\s+for|search)\b", lower)
+            and re.search(r"\b(search\s+bar|search\s+box|input|inside\s+the\s+website)\b", lower)
+        )
+        has_text_entry = any(
+            a in {"type_text", "fill_input", "type_into_element", "search_on_page"}
+            for a in actions
+        )
+        if wants_type_after_click and not has_text_entry:
+            return "stopped after clicking the input without typing the requested query"
+
+        wants_enter = bool(re.search(r"\b(click|press|hit)\s+enter\b", lower))
+        has_enter = (
+            any(a == "press_key" and s.arguments.get("key") == "ENTER" for a, s in zip(actions, steps))
+            or any(a in {"fill_input", "type_into_element"} and s.arguments.get("submit") is True for a, s in zip(actions, steps))
+            or ("search_on_page" in actions)
+        )
+        if wants_enter and not has_enter:
+            return "omitted press_key ENTER after typing"
+
+        return None

@@ -394,13 +394,19 @@ class BrowserDetector:
         profiles: list[BrowserProfileInfo],
         selector: str,
     ) -> BrowserProfileInfo | None:
-        """Match a profile by display name, profile name, directory, ID, or 1-based position."""
-        cleaned = selector.strip()
+        """Match a profile by display name, profile name, directory, ID, or 1-based position.
+
+        Normalizes formatting characters such as `<`, `>`, quotes, and leading `#`.
+        When both a position number and a name are provided (e.g. `#1 undercover`),
+        both must refer to the same discovered profile.
+        """
+        cleaned = selector.strip().strip("<>\"'").strip()
         if not cleaned:
             return None
-        lowered = cleaned.lower()
-        pos_candidate = lowered.lstrip("#")
+        lowered = re.sub(r"\s+", " ", cleaned.lower())
+        pos_candidate = lowered.lstrip("#").strip()
 
+        # 1. Exact matches (ID, display name, profile name, or directory name)
         for p in profiles:
             if p.profile_id.lower() == lowered or p.display_name.lower() == lowered:
                 return p
@@ -408,6 +414,31 @@ class BrowserDetector:
                 return p
             if p.profile_directory and p.profile_directory.lower() == lowered:
                 return p
-            if p.position is not None and pos_candidate.isdigit() and int(pos_candidate) == p.position:
-                return p
+
+        # 2. Pure position match: "#1" or "1"
+        if pos_candidate.isdigit():
+            pos_num = int(pos_candidate)
+            for p in profiles:
+                if p.position is not None and p.position == pos_num:
+                    return p
+            return None
+
+        # 3. Combined number + name (e.g. "#1 undercover", "1 undercover", "#1 undercover (Default)")
+        combo = re.match(r"^#?(\d+)\s+(.+)$", lowered)
+        if combo:
+            pos_num = int(combo.group(1))
+            name_part = combo.group(2).strip()
+            # Strip optional trailing "(Default)" / "(Profile N)" if user omitted or kept it
+            name_base = re.sub(r"\s*\([^)]*\)\s*$", "", name_part).strip()
+            for p in profiles:
+                if p.position != pos_num:
+                    continue
+                if p.profile_name.lower() in {name_part, name_base}:
+                    return p
+                if p.profile_directory and p.profile_directory.lower() in {name_part, name_base}:
+                    return p
+                if p.display_name.lower().startswith(f"#{pos_num} {name_base}"):
+                    return p
+            return None
+
         return None

@@ -20,7 +20,7 @@ TabDirection = Literal["next", "previous"]
 ScrollDirection = Literal["up", "down"]
 ScrollAmount = Literal["small", "medium", "large"]
 InputPurpose = Literal["search", "address_bar", "text"]
-ElementKind = Literal["any", "link", "button"]
+ElementKind = Literal["any", "link", "button", "input", "search_input", "text_input", "dropdown"]
 AllowedKey = Literal["ENTER", "TAB", "ESCAPE", "ARROW_DOWN", "ARROW_UP", "BACKSPACE", "SPACE"]
 
 MAX_PLAN_STEPS = 12
@@ -122,7 +122,7 @@ class PressKeyArgs(StrictArgsModel):
 
 
 class ClickElementArgs(StrictArgsModel):
-    """Arguments for clicking a non-sensitive link or button by visible text."""
+    """Arguments for clicking a non-sensitive webpage element by accessible name/text."""
 
     text: str = Field(..., min_length=1, max_length=120)
     element_type: ElementKind = "any"
@@ -132,6 +132,33 @@ class ClickElementArgs(StrictArgsModel):
     @classmethod
     def validate_text(cls, value: str) -> str:
         return _reject_control_chars(value, "text")
+
+
+class FindElementArgs(StrictArgsModel):
+    """Arguments for locating a visible webpage element without clicking it."""
+
+    target: str = Field(..., min_length=1, max_length=120)
+    element_type: ElementKind = "any"
+    browser: BrowserTarget = "active"
+
+    @field_validator("target")
+    @classmethod
+    def validate_target(cls, value: str) -> str:
+        return _reject_control_chars(value, "target")
+
+
+class FillInputArgs(StrictArgsModel):
+    """Arguments for focusing a non-sensitive webpage input and entering text."""
+
+    target: str = Field(..., min_length=1, max_length=120)
+    text: str = Field(..., min_length=1, max_length=500)
+    submit: bool = False
+    browser: BrowserTarget = "active"
+
+    @field_validator("target", "text")
+    @classmethod
+    def validate_fields(cls, value: str) -> str:
+        return _reject_control_chars(value, "input")
 
 
 class OpenSearchResultArgs(StrictArgsModel):
@@ -243,9 +270,35 @@ ACTION_SPECS: dict[str, ActionSpec] = {
     ),
     "click_element": ActionSpec(
         name="click_element",
-        description="Click a visible non-sensitive link or button matching the given text.",
+        description="Click a visible non-sensitive webpage element (button, link, search bar, or input) matching the given text.",
         args_model=ClickElementArgs,
         requires_dom=True,
+    ),
+    "find_element": ActionSpec(
+        name="find_element",
+        description="Locate and verify a visible webpage element without clicking it.",
+        args_model=FindElementArgs,
+        requires_dom=True,
+    ),
+    "inspect_page": ActionSpec(
+        name="inspect_page",
+        description="Inspect visible interactable elements on the active webpage.",
+        args_model=BrowserOnlyArgs,
+        requires_dom=True,
+    ),
+    "type_into_element": ActionSpec(
+        name="type_into_element",
+        description="Focus a specific non-sensitive webpage input by label/placeholder and type text into it.",
+        args_model=FillInputArgs,
+        requires_dom=True,
+        requires_field_safety_check=True,
+    ),
+    "fill_input": ActionSpec(
+        name="fill_input",
+        description="Clear and fill a specific non-sensitive webpage input by label/placeholder, optionally submitting Enter.",
+        args_model=FillInputArgs,
+        requires_dom=True,
+        requires_field_safety_check=True,
     ),
     "scroll_page": ActionSpec(
         name="scroll_page",

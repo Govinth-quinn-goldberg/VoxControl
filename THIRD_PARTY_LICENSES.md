@@ -13,6 +13,7 @@
 | `pydantic` | 2.14.1 | MIT | https://github.com/pydantic/pydantic/blob/main/LICENSE | Strict JSON schema validation for AI outputs |
 | `PyAutoGUI` | 0.9.54 | BSD-3-Clause | https://github.com/asweigart/pyautogui/blob/master/LICENSE.txt | Keyboard shortcuts, typing, and scrolling |
 | `pywin32` | 312 | PSF-2.0 | https://github.com/mhammond/pywin32/blob/main/Pythonwin/License.txt | Windows window enumeration and foreground focus checks |
+| `comtypes` | 1.5.0 | MIT | https://github.com/enthought/comtypes/blob/main/LICENSE.txt | In-process Windows UI Automation (`IUIAutomation`) for webpage element inspection |
 | `playwright` | 1.65.3 | Apache-2.0 | https://github.com/microsoft/playwright-python/blob/main/LICENSE | CDP control (Chromium) and managed Firefox DOM actions |
 | `sounddevice` | 0.5.6 | MIT | https://github.com/spatialaudio/python-sounddevice/blob/master/LICENSE | Push-to-talk in-memory microphone audio capture |
 | `numpy` | 2.1.1 | BSD-3-Clause (bundles OpenBLAS BSD-3-Clause; MinGW/GCC runtime with GCC Runtime Library Exception) | https://github.com/numpy/numpy/blob/main/LICENSE.txt | In-memory audio array handling |

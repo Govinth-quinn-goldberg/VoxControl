@@ -12,6 +12,16 @@ from browsers.browser_actions import (
     BrowserActions,
     build_search_url,
 )
+from browsers.webpage_inspector import (
+    AmbiguousElementError,
+    ElementNotFoundError,
+    SensitiveElementError,
+    WebpageElement,
+    WebpageInspectionError,
+    WebpageInspector,
+    resolve_unique_element,
+    select_search_result_link,
+)
 from browsers.browser_controller import BrowserController
 from browsers.browser_detector import BROWSER_SPECS, BrowserDetector, BrowserInfo
 from browsers.browser_launcher import (
@@ -280,6 +290,29 @@ def test_existing_chromium_and_firefox_profile_discovery_and_locks(tmp_path: Pat
     chrome_profiles = detector.list_profiles("chrome", voxcontrol_profile_root=tmp_path / "vc")
     assert [p.profile_name for p in chrome_profiles[:2]] == ["Work", "Personal"]
     assert detector.resolve_profile(chrome_profiles, "2") == chrome_profiles[1]
+    assert detector.resolve_profile(chrome_profiles, "#1") == chrome_profiles[0]
+    assert detector.resolve_profile(chrome_profiles, "#1 Work") == chrome_profiles[0]
+    assert detector.resolve_profile(chrome_profiles, "<#1 Work>") == chrome_profiles[0]
+    assert detector.resolve_profile(chrome_profiles, "Profile 1") == chrome_profiles[1]
+    assert detector.resolve_profile(chrome_profiles, "profile 1") == chrome_profiles[1]
+    # Mismatched number + name must NOT resolve
+    assert detector.resolve_profile(chrome_profiles, "#2 Work") is None
+
+    # Unknown profile error must list available profiles and never fall back
+    chrome_exe = _create_fake_exe(tmp_path, "chrome.exe")
+    chrome_det = BrowserDetector(
+        registry_reader=lambda exe: [("registry:HKLM", str(chrome_exe))] if exe == "chrome.exe" else [],
+        which_fn=lambda _: None,
+        environ={"LocalAppData": str(local_app), "AppData": str(app_data)},
+    )
+    ctrl = BrowserController(launcher=BrowserLauncher(detector=chrome_det, profile_root=tmp_path / "vc"))
+    mapper = CommandMapper()
+    with pytest.raises(BrowserActionError, match="Available profiles:.*Work"):
+        ctrl.execute_command(
+            mapper.map_action(
+                validate_response({"status": "action", "action": "launch_browser", "arguments": {"browser": "chrome", "profile": "nonexistent_xyz"}})
+            )
+        )
 
     ff_exe = _create_fake_exe(tmp_path, "firefox.exe")
     ff_detector = BrowserDetector(
@@ -370,8 +403,143 @@ def test_desktop_search_navigation_and_shortcut_actions(tmp_path: Path) -> None:
     assert ("press", "chrome.exe", "f5") in events
     assert ("scroll", "chrome.exe", -540) in events
 
-    with pytest.raises(BrowserActionError, match="not enabled"):
-        run({"action": "open_search_result", "arguments": {"index": 1}})
+
+def test_webpage_element_identification_interaction_and_ambiguity(tmp_path: Path) -> None:
+    amazon_search = WebpageElement(
+        element_id="el_1",
+        element_type="search_input",
+        role="Edit",
+        name="Search Amazon.in",
+        placeholder="Search Amazon.in",
+        label="Search Amazon.in",
+        visible_text="Search Amazon.in",
+        automation_id="twotabsearchtextbox",
+        is_visible=True,
+        is_enabled=True,
+        is_interactable=True,
+        bounds=(200, 100, 600, 140),
+    )
+    login_btn = WebpageElement(
+        element_id="el_2",
+        element_type="button",
+        role="Button",
+        name="Login",
+        placeholder="",
+        label="Login",
+        visible_text="Login",
+        automation_id="login-btn",
+        is_visible=True,
+        is_enabled=True,
+        is_interactable=True,
+        bounds=(700, 100, 780, 140),
+    )
+    cart_link = WebpageElement(
+        element_id="el_3",
+        element_type="link",
+        role="Hyperlink",
+        name="Add to Cart",
+        placeholder="",
+        label="Add to Cart",
+        visible_text="Add to Cart",
+        automation_id="add-cart",
+        is_visible=True,
+        is_enabled=True,
+        is_interactable=True,
+        bounds=(700, 200, 820, 230),
+    )
+    pwd_input = WebpageElement(
+        element_id="el_4",
+        element_type="text_input",
+        role="Edit",
+        name="Password",
+        placeholder="Enter password",
+        label="Password",
+        visible_text="",
+        automation_id="ap_password",
+        is_visible=True,
+        is_enabled=True,
+        is_interactable=True,
+        is_password=True,
+        bounds=(200, 300, 400, 340),
+    )
+    elements = [amazon_search, login_btn, cart_link, pwd_input]
+
+    # Ambiguity check
+    dup_btns = [
+        login_btn,
+        WebpageElement("el_9", "button", "Button", "Login", "", "Login", "Login", "login-2", True, True, True),
+    ]
+    with pytest.raises(AmbiguousElementError):
+        resolve_unique_element(dup_btns, "Login", "button")
+    with pytest.raises(ElementNotFoundError):
+        resolve_unique_element(elements, "NonExistentButton", "button")
+
+    chrome_exe = _create_fake_exe(tmp_path, "chrome.exe")
+    detector = BrowserDetector(
+        registry_reader=lambda exe: [("registry:HKLM", str(chrome_exe))] if exe == "chrome.exe" else [],
+        which_fn=lambda _: None,
+        environ={},
+    )
+    win = _fake_window(hwnd=333, pid=2222, exe="chrome.exe", title="Amazon.in - Google Chrome")
+    ops: list[tuple] = []
+
+    class _FakeInspector(WebpageInspector):
+        def inspect_hwnd(self, hwnd: int, max_elements: int = 80) -> list[WebpageElement]:
+            return elements
+
+        def click_element(self, el: WebpageElement, expected_exe: str) -> str:
+            ops.append(("click", el.automation_id, expected_exe))
+            return f"Clicked {el.element_type} '{el.name}'."
+
+        def fill_element(self, el: WebpageElement, text: str, expected_exe: str, clear_first: bool = True, submit: bool = False) -> str:
+            if el.is_password:
+                raise SensitiveElementError("Refused password field")
+            ops.append(("fill", el.automation_id, text, submit, expected_exe))
+            return f"Entered '{text}' into '{el.name}'."
+
+    actions = BrowserActions(
+        find_windows_fn=lambda exe, preferred_pid=None: [win],
+        activate_window_fn=lambda hwnd, exe: win,
+        verify_foreground_fn=lambda exe: win,
+        send_hotkey_fn=lambda exe, *keys: ops.append(("hotkey", exe, keys)) or win,
+        inspector=_FakeInspector(),
+    )
+    launcher = BrowserLauncher(
+        detector=detector,
+        profile_root=tmp_path / "profiles",
+        popen_fn=lambda cmd: SimpleNamespace(pid=2222, poll=lambda: None),
+        find_windows_fn=lambda exe, preferred_pid=None: [],
+        wait_window_fn=lambda exe, **kw: win,
+        activate_window_fn=lambda hwnd, exe: win,
+    )
+    controller = BrowserController(launcher=launcher, actions=actions)
+    mapper = CommandMapper()
+
+    def run(payload: dict):
+        return controller.execute_command(mapper.map_action(validate_response({"status": "action", **payload})))
+
+    assert run({"action": "launch_browser", "arguments": {"browser": "chrome"}}).success is True
+    assert "twotabsearchtextbox" in run({"action": "inspect_page", "arguments": {}}).message
+    assert run({"action": "click_element", "arguments": {"text": "search bar", "element_type": "input"}}).success is True
+    assert run({"action": "fill_input", "arguments": {"target": "search bar", "text": "Dune poster", "submit": True}}).success is True
+    assert run({"action": "click_element", "arguments": {"text": "Login", "element_type": "button"}}).success is True
+    assert run({"action": "click_element", "arguments": {"text": "Add to Cart", "element_type": "link"}}).success is True
+    # Distinguish browser address bar from webpage search input
+    assert run({"action": "find_and_focus_input", "arguments": {"purpose": "address_bar"}}).success is True
+
+    assert ("click", "twotabsearchtextbox", "chrome.exe") in ops
+    assert ("fill", "twotabsearchtextbox", "Dune poster", True, "chrome.exe") in ops
+    assert ("click", "login-btn", "chrome.exe") in ops
+    assert ("click", "add-cart", "chrome.exe") in ops
+    assert ("hotkey", "chrome.exe", ("ctrl", "l")) in ops
+
+    # Password field must be rejected
+    with pytest.raises(BrowserActionError, match="password"):
+        run({"action": "fill_input", "arguments": {"target": "Password", "text": "secret123"}})
+
+    # Missing element must fail explicitly
+    with pytest.raises(BrowserActionError, match="No webpage element"):
+        run({"action": "click_element", "arguments": {"text": "Does Not Exist"}})
 
 
 def test_wrong_foreground_window_refuses_keystrokes(tmp_path: Path) -> None:
@@ -435,3 +603,129 @@ def test_action_executor_stop_cancellation(tmp_path: Path) -> None:
     res = executor.execute(plan)
     assert res.success is False
     assert res.status == "cancelled"
+
+
+def test_delayed_render_page_readiness_diagnostics_and_youtube_video_result() -> None:
+    youtube_search = WebpageElement(
+        element_id="el_yt",
+        element_type="search_input",
+        role="ComboBox",
+        name="Search",
+        placeholder="Search",
+        label="Search",
+        visible_text="Search",
+        automation_id="",
+        is_visible=True,
+        is_enabled=True,
+        is_interactable=True,
+        bounds=(400, 150, 900, 195),
+    )
+    amazon_dropdown = WebpageElement(
+        element_id="el_dd",
+        element_type="dropdown",
+        role="ComboBox",
+        name="Search in",
+        placeholder="",
+        label="Search in",
+        visible_text="All",
+        automation_id="searchDropdownBox",
+        is_visible=True,
+        is_enabled=True,
+        is_interactable=True,
+        bounds=(300, 150, 390, 195),
+    )
+    amazon_search = WebpageElement(
+        element_id="el_amz",
+        element_type="search_input",
+        role="Edit",
+        name="Search Amazon",
+        placeholder="Search Amazon",
+        label="Search Amazon",
+        visible_text="",
+        automation_id="twotabsearchtextbox",
+        is_visible=True,
+        is_enabled=True,
+        is_interactable=True,
+        bounds=(400, 150, 900, 195),
+    )
+    unrelated_email = WebpageElement(
+        element_id="el_em",
+        element_type="text_input",
+        role="Edit",
+        name="Email or mobile phone number",
+        placeholder="",
+        label="Email",
+        visible_text="",
+        automation_id="ap_email",
+        is_visible=True,
+        is_enabled=True,
+        is_interactable=True,
+        bounds=(400, 300, 700, 340),
+    )
+
+    # 1. Natural-language "search bar" matches YouTube "Search" and Amazon "Search Amazon" (never dropdown/email)
+    assert resolve_unique_element([youtube_search, unrelated_email], "search bar", "input") == youtube_search
+    assert resolve_unique_element([amazon_dropdown, amazon_search, unrelated_email], "search bar", "input") == amazon_search
+
+    # 2. Delayed render & transient UIA errors before search field appears
+    class _DelayedInspector(WebpageInspector):
+        def __init__(self) -> None:
+            super().__init__()
+            self.calls = 0
+
+        def inspect_hwnd(self, hwnd: int, max_elements: int = 120) -> list[WebpageElement]:
+            self.calls += 1
+            self._last_doc_found = self.calls >= 2
+            if self.calls == 1:
+                raise RuntimeError("Transient UIA COM busy")
+            if self.calls == 2:
+                return []  # Document found, elements not yet rendered
+            return [youtube_search]
+
+    delayed = _DelayedInspector()
+    report = delayed.wait_for_page_ready(hwnd=1, timeout=1.0, poll_interval=0.01)
+    assert report.ready is True
+    assert report.refreshes >= 3
+
+    delayed2 = _DelayedInspector()
+    found_el = delayed2.wait_and_resolve(hwnd=1, query="search bar", element_type="input", timeout=1.0, poll_interval=0.01)
+    assert found_el == youtube_search
+    assert delayed2.calls >= 3
+
+    # 3. Missing element timeout includes full diagnostics
+    class _EmptyInspector(WebpageInspector):
+        def inspect_hwnd(self, hwnd: int, max_elements: int = 120) -> list[WebpageElement]:
+            self._last_doc_found = True
+            return [unrelated_email]
+
+    empty_insp = _EmptyInspector()
+    with pytest.raises(ElementNotFoundError) as exc_info:
+        empty_insp.wait_and_resolve(
+            hwnd=1,
+            query="search bar",
+            element_type="input",
+            timeout=0.05,
+            poll_interval=0.01,
+            browser_name="Google Chrome",
+        )
+    msg = str(exc_info.value)
+    assert "browser=Google Chrome" in msg
+    assert "document_ready=True" in msg
+    assert "uia_refreshes=" in msg
+    assert "Email or mobile phone number" in msg
+
+    # 4. Cancellation while waiting
+    with pytest.raises(WebpageInspectionError, match="Cancelled"):
+        empty_insp.wait_and_resolve(hwnd=1, query="search bar", timeout=2.0, cancel_check=lambda: True)
+    with pytest.raises(WebpageInspectionError, match="Cancelled"):
+        empty_insp.wait_for_page_ready(hwnd=1, timeout=2.0, cancel_check=lambda: True)
+
+    # 5. YouTube video result selection skips logo/nav/ads and picks first actual video-title
+    yt_results = [
+        WebpageElement("el_1", "link", "Hyperlink", "YouTube Home", "", "", "YouTube Home", "logo", True, True, True),
+        WebpageElement("el_2", "link", "Hyperlink", "Shorts", "", "", "Shorts", "endpoint", True, True, True),
+        WebpageElement("el_3", "link", "Hyperlink", "Sign in", "", "", "Sign in", "", True, True, True),
+        WebpageElement("el_4", "link", "Hyperlink", "Watch", "", "", "Watch", "", True, True, True),
+        WebpageElement("el_5", "link", "Hyperlink", "AI Agents Tutorial for Beginners", "", "", "AI Agents Tutorial for Beginners", "video-title", True, True, True),
+    ]
+    assert select_search_result_link(yt_results, 1).automation_id == "video-title"

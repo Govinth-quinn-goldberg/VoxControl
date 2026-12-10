@@ -58,8 +58,10 @@ class BrowserController:
                     profiles, requested_profile_str
                 )
                 if profile_to_use is None:
+                    available = ", ".join(p.display_name for p in profiles) if profiles else "none"
                     raise BrowserActionError(
-                        f"Profile {requested_profile_str!r} was not found for {target}."
+                        f"Profile {requested_profile_str!r} was not found for {target}. "
+                        f"Available profiles: {available}"
                     )
             elif self.active_profile is not None and self.active_profile.browser == target:
                 profile_to_use = self.active_profile

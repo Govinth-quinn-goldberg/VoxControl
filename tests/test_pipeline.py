@@ -305,3 +305,27 @@ def test_pipeline_multi_step_execution_partial_failure_and_stop_between_steps(tm
     assert res_stop.execution is not None
     assert len(res_stop.execution.step_results) == 1
     assert mock_stop.calls == []
+
+
+def test_pipeline_failed_typing_prevents_success_status_and_stops_enter(tmp_path: Path) -> None:
+    plan_json = (
+        '{"status": "plan", "steps": ['
+        '{"action": "launch_browser", "arguments": {"browser": "edge"}},'
+        '{"action": "navigate_to", "arguments": {"url": "https://www.amazon.in", "browser": "edge"}},'
+        '{"action": "type_text", "arguments": {"text": "gum", "browser": "edge"}},'
+        '{"action": "press_key", "arguments": {"key": "ENTER", "browser": "edge"}}'
+        "]}"
+    )
+    pipe, ctrl, _, input_backend = _make_pipeline(
+        tmp_path,
+        lambda req: httpx.Response(200, json={"message": {"content": plan_json}}),
+        fg_process="msedge.exe",
+        active_browser="edge",
+        launch_first=False,
+    )
+    ctrl.actions._type_text = lambda exe, text: (_ for _ in ()).throw(RuntimeError("Text entry verification failed"))
+    res = pipe.handle_text("Open Edge, go to amazon.in, type gum and press enter.")
+    assert res.status == "partial_failure"
+    assert res.execution is not None
+    assert res.execution.success is False
+    assert ("press", "enter") not in input_backend.events

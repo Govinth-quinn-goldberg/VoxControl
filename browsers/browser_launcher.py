@@ -155,11 +155,12 @@ class BrowserLauncher:
                 cmd = [str(exe)]
                 if profile.profile_directory:
                     cmd.append(f"--profile-directory={profile.profile_directory}")
-                cmd.append("--new-window")
+                cmd.extend(["--force-renderer-accessibility", "--new-window"])
                 return cmd
             return [
                 str(exe),
                 f"--user-data-dir={profile.profile_dir}",
+                "--force-renderer-accessibility",
                 "--no-first-run",
                 "--no-default-browser-check",
                 "--new-window",

@@ -112,7 +112,7 @@ def test_prompt_injected_unknown_action_from_model_is_rejected() -> None:
 
 
 def _live_interpreter_or_skip() -> IntentInterpreter:
-    client = OllamaClient(model="llama3.2:3b", timeout_seconds=90.0)
+    client = OllamaClient(model="llama3.2:3b", timeout_seconds=120.0)
     try:
         _, models = client.check_health()
     except Exception as exc:
@@ -133,15 +133,29 @@ def test_live_natural_language_search_variations() -> None:
     assert "react" in res1.arguments["query"].lower()
 
     res2 = interpreter.interpret("Can you look up Python tutorials on Google for me?", ctx)
-    assert isinstance(res2, ActionPlan)
-    assert res2.action == "search_web"
-    assert res2.arguments["engine"] == "google"
-    assert "python" in res2.arguments["query"].lower()
+    if isinstance(res2, ActionPlan):
+        assert res2.action == "search_web"
+        assert res2.arguments["engine"] == "google"
+        assert "python" in res2.arguments["query"].lower()
+    else:
+        assert isinstance(res2, MultiStepPlan)
+        assert any(
+            s.action == "search_web"
+            and s.arguments.get("engine") == "google"
+            and "python" in s.arguments.get("query", "").lower()
+            for s in res2.steps
+        )
 
     res3 = interpreter.interpret("Search YouTube for React tutorials.", ctx)
-    assert isinstance(res3, ActionPlan)
-    assert res3.action == "search_web"
-    assert res3.arguments["engine"] == "youtube"
+    if isinstance(res3, ActionPlan):
+        assert res3.action == "search_web"
+        assert res3.arguments["engine"] == "youtube"
+    else:
+        assert isinstance(res3, MultiStepPlan)
+        assert any(
+            s.action == "search_web" and s.arguments.get("engine") == "youtube"
+            for s in res3.steps
+        )
 
 
 def test_live_navigation_and_browser_commands() -> None:
@@ -219,6 +233,116 @@ def test_live_final_acceptance_commands(command: str, expected_browser: str, min
         assert res.steps[0].arguments["browser"] == expected_browser
         search_steps = [s for s in res.steps if s.action == "search_web"]
         assert len(search_steps) >= min_searches
+
+
+def test_live_amazon_website_search_bar_distinguished_from_address_bar() -> None:
+    interpreter = _live_interpreter_or_skip()
+    ctx = BrowserContext(
+        selected_browser="brave",
+        selected_profile="default",
+        available_browsers=("brave", "chrome", "edge", "firefox"),
+    )
+    cmd = (
+        "Open Chrome Browser. Search for amazon.in. "
+        "Click the Search bar inside the website and Search Dune poster."
+    )
+    res = interpreter.interpret(cmd, ctx)
+    assert isinstance(res, MultiStepPlan)
+    assert res.steps[0].action == "launch_browser"
+    assert res.steps[0].arguments["browser"] == "chrome"
+    # Must navigate to amazon.in and interact with webpage search input (NEVER address_bar)
+    assert any(s.action == "navigate_to" and "amazon.in" in s.arguments.get("url", "").lower() for s in res.steps)
+    assert not any(
+        s.action == "find_and_focus_input" and s.arguments.get("purpose") == "address_bar"
+        for s in res.steps
+    )
+    assert any(
+        s.action in {"click_element", "fill_input", "type_into_element", "search_on_page"}
+        for s in res.steps
+    )
+
+
+def test_click_only_search_plan_triggers_retry_and_refuses_incomplete_plan() -> None:
+    calls = {"n": 0}
+
+    def click_only_handler(_req: httpx.Request) -> httpx.Response:
+        calls["n"] += 1
+        return httpx.Response(
+            200,
+            json={
+                "message": {
+                    "content": (
+                        '{"status": "plan", "steps": ['
+                        '{"action": "launch_browser", "arguments": {"browser": "chrome", "profile": "undercover"}},'
+                        '{"action": "navigate_to", "arguments": {"url": "https://www.amazon.in", "browser": "chrome"}},'
+                        '{"action": "click_element", "arguments": {"text": "search bar", "element_type": "input", "browser": "chrome"}}'
+                        "]}"
+                    )
+                }
+            },
+        )
+
+    interpreter = IntentInterpreter(client=_mock_client(click_only_handler))
+    res = interpreter.interpret(
+        "Open Chrome browser profile undercover, search amazon.in and click search bar inside the website and search for gum and click enter."
+    )
+    assert calls["n"] == 2
+    assert isinstance(res, ClarificationRequest)
+
+
+def test_live_undercover_amazon_gum_five_step_plan() -> None:
+    interpreter = _live_interpreter_or_skip()
+    ctx = BrowserContext(
+        selected_browser="chrome",
+        selected_profile="#1 undercover (Default)",
+        available_browsers=("brave", "chrome", "edge", "firefox"),
+    )
+    cmd = (
+        "Open Chrome browser profile undercover, search amazon.in "
+        "and click search bar inside the website and search for gum and click enter."
+    )
+    res = interpreter.interpret(cmd, ctx)
+    assert isinstance(res, MultiStepPlan)
+    actions = [s.action for s in res.steps]
+    assert actions[0] == "launch_browser"
+    assert res.steps[0].arguments["browser"] == "chrome"
+    assert any(s.action == "navigate_to" and "amazon.in" in s.arguments.get("url", "").lower() for s in res.steps)
+    assert any(s.action == "click_element" for s in res.steps)
+    assert any(
+        s.action in {"type_text", "fill_input", "type_into_element"}
+        and "gum" in s.arguments.get("text", "").lower()
+        for s in res.steps
+    )
+    assert any(
+        (s.action == "press_key" and s.arguments.get("key") == "ENTER")
+        or (s.action in {"fill_input", "type_into_element"} and s.arguments.get("submit") is True)
+        for s in res.steps
+    )
+
+
+def test_live_youtube_search_and_first_video_plan() -> None:
+    interpreter = _live_interpreter_or_skip()
+    ctx = BrowserContext(
+        selected_browser="chrome",
+        selected_profile="VoxControl Isolated (default)",
+        available_browsers=("brave", "chrome", "edge", "firefox"),
+    )
+    cmd = (
+        "Open Chrome, go to youtube and click search bar and type "
+        "AI agents tutorial and click enter and click the first video."
+    )
+    res = interpreter.interpret(cmd, ctx)
+    assert isinstance(res, MultiStepPlan)
+    assert res.steps[0].action == "launch_browser"
+    assert res.steps[0].arguments["browser"] == "chrome"
+    assert any(s.action == "navigate_to" and "youtube" in s.arguments.get("url", "").lower() for s in res.steps)
+    assert any(s.action == "click_element" for s in res.steps)
+    assert any(
+        s.action in {"type_text", "fill_input", "type_into_element"}
+        and "ai agents tutorial" in s.arguments.get("text", "").lower()
+        for s in res.steps
+    )
+    assert any(s.action == "open_search_result" and s.arguments.get("index") == 1 for s in res.steps)
 
 
 def test_live_ambiguous_requests_return_clarification() -> None:

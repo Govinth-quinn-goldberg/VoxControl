@@ -143,7 +143,7 @@ class ActionExecutor:
         self,
         plan: MultiStepPlan,
         progress_callback: Callable[[int, int, ActionPlan, ExecutionResult | None], None] | None = None,
-        plan_timeout_seconds: float = 60.0,
+        plan_timeout_seconds: float = 120.0,
     ) -> MultiStepExecutionResult:
         """Execute a validated MultiStepPlan sequentially, stopping on failure or cancellation."""
         if not isinstance(plan, MultiStepPlan):
